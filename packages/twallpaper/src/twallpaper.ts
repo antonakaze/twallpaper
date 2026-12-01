@@ -397,6 +397,7 @@ export class TWallpaper {
     }
 
     this.rgb = colors
+    if (this.ctx) this.drawGradient()
   }
 
   /**
