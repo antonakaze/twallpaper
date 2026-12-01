@@ -10,9 +10,11 @@ import 'twallpaper/css'
 const wallpaper = new TWallpaper(paneOptions.container, wallpaperOptions)
 wallpaper.init()
 
-const wallpaperPatternElement =
-  document.querySelector<HTMLElement>('.tw-pattern')!
-wallpaperPatternElement.style.mixBlendMode = paneOptions.mixBlendMode
+function syncBlendMode() {
+  const pattern = paneOptions.container.querySelector<HTMLElement>('.tw-pattern')!
+  pattern.style.mixBlendMode = paneOptions.mixBlendMode
+}
+syncBlendMode()
 
 const tweakpane = new Pane({
   document,
@@ -102,11 +104,6 @@ colorsList.on('change', ({ value }) => {
 function updateColors(colors: string[]): void {
   wallpaperOptions.colors = colors
   wallpaper.updateColors(colors)
-
-  if (!wallpaperOptions.animate) {
-    wallpaperOptions.animate = true
-    toggleAnimate.refresh()
-  }
 
   paneOptions.currentColors = arrayColorToObject(colors)
   generateColorsInput()
@@ -226,23 +223,96 @@ const patternMixBlendMode = patternsFolder.addBlade({
 }) as ListApi<string>
 
 patternMixBlendMode.on('change', (event) => {
-  wallpaperPatternElement.style.mixBlendMode = event.value
+  paneOptions.mixBlendMode = event.value
+  syncBlendMode()
 })
 
+type PatternChoice = { text: string; value: string }
+const storageKey = 'twallpaper.custom-patterns.v1'
+const builtInPatterns = PATTERNS.map(({ path, text }) => ({ text, value: path }))
+
+function loadCustomPatterns(): PatternChoice[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) || '[]')
+    return Array.isArray(saved) ? saved.filter((item) =>
+      typeof item?.text === 'string' && typeof item.value === 'string' &&
+      /^data:image\/(png|jpeg|webp|svg\+xml);base64,/.test(item.value)
+    ) : []
+  } catch {
+    return []
+  }
+}
+
+const customPatterns = loadCustomPatterns()
 const patternsList = patternsFolder.addBlade({
   view: 'list',
   value: PATTERNS[0].path,
-  options: PATTERNS.map(({ path, text }) => {
-    return {
-      text,
-      value: path
-    }
-  })
+  options: [...builtInPatterns, ...customPatterns]
 }) as ListApi<string>
 
-patternsList.on('change', ({ value }) => {
+function applyPattern(value: string) {
   wallpaperOptions.pattern!.image = value
   wallpaper.updatePattern(wallpaperOptions.pattern!)
+  refreshPaneConsole()
+}
+
+patternsList.on('change', ({ value }) => applyPattern(value))
+
+function readPattern(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onerror = () => reject(reader.error)
+    reader.onload = () => resolve(String(reader.result))
+    reader.readAsDataURL(file)
+  })
+}
+
+const patternFiles = document.createElement('input')
+patternFiles.type = 'file'
+patternFiles.multiple = true
+patternFiles.accept = 'image/png,image/webp,image/jpeg,image/svg+xml'
+
+const importPatterns = patternsFolder.addButton({ title: 'Add patterns…' })
+importPatterns.on('click', () => patternFiles.click())
+patternFiles.addEventListener('change', async () => {
+  const files = Array.from(patternFiles.files || [])
+  patternFiles.value = ''
+  if (!files.length) return
+  importPatterns.disabled = true
+  const messages: string[] = []
+  let selected = ''
+  try {
+    for (const file of files) {
+      try {
+        const value = await readPattern(file)
+        if (!/^data:image\/(png|jpeg|webp|svg\+xml);base64,/.test(value)) {
+          throw new Error('Unsupported file')
+        }
+        const image = new Image()
+        image.src = value
+        await image.decode()
+        if (!customPatterns.some((choice) => choice.value === value)) {
+          customPatterns.push({ text: file.name, value })
+        }
+        selected ||= value
+      } catch {
+        messages.push('Could not open ' + file.name)
+      }
+    }
+    if (selected) {
+      patternsList.options = [...builtInPatterns, ...customPatterns]
+      patternsList.value = selected
+      applyPattern(selected)
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(customPatterns))
+      } catch {
+        messages.push('The new patterns are available for this session. Browser storage could not save them.')
+      }
+    }
+  } finally {
+    importPatterns.disabled = false
+  }
+  if (messages.length) window.alert(messages.join('\n'))
 })
 
 /** export */
@@ -301,6 +371,7 @@ tweakpane.addButton({ title: 'Reset' }).on('click', () => {
   refreshPaneConsole()
   tweakpane.refresh()
   wallpaper.init(wallpaperOptions)
+  syncBlendMode()
 })
 
 tweakpane.addSeparator()
